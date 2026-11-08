@@ -26,9 +26,9 @@ import zlib
 
 VOICE_NAME = "kokoro-english-v1.zip"
 VOICE_SHA256 = "abaff9787f8b73c28dc2876c7610bcc162b0fc29cd6fa7556af72e20b8f9e8d7"
-CONTAINER_NAME = "openreader_mobile-container-v1.3.1.tar.gz"
-CONTAINER_SHA256 = "6e0d1579b9a7b06e5de9fc3e56995ea0adf402cafe2712aa9f3f6e8bb3f5d910"
-CONTAINER_TAG = "ghcr.io/gil906/openreader_mobile:v1.3.1"
+CONTAINER_NAME = "openreader_mobile-container-v1.4.4.tar.gz"
+CONTAINER_SHA256 = "c4cab01b285cfa9291eb60b639bfe81fe7973eecb6ab2e47ce3372353c8b7f8f"
+CONTAINER_TAG = "ghcr.io/gil906/openreader_mobile:v1.4.4"
 CONTAINER_BASE_DIFF_IDS = (
     "sha256:989e799e634906e94dc9a5ee2ee26fc92ad260522990f26e707861a5f52bf64e",
     "sha256:a2738b08d7114c9d5581dd5482d3b5cc297fcf73b8d330c3ba38d24c43939119",
@@ -49,7 +49,7 @@ PUBLIC_BASE_NETWORK_METADATA_SHA256 = {
     "c5eb5a4cc76a5cdb16e79864b9ccd26c3553f0c396d0a21bafb7be71c1efcd8c",
     "9b7842af4ef67bdf99fb8d1e53fe8896efdf89849875dcfa055c50910ac6c581",
 }
-CONTAINER_INSTALLERS = ("OpenReader-Native-v1.3.1.apk", "OpenReader-Native-source.zip", VOICE_NAME)
+CONTAINER_INSTALLERS = ("OpenReader-Native-v1.4.4.apk", "OpenReader-Native-source.zip", VOICE_NAME)
 APPROVED_SOURCE_BINARIES = {
     "android_app/android/gradle/wrapper/gradle-wrapper.jar":
         "16caeaf66d57a0d1d2087fef6a97efa62de8da69afa5b908f40db35afc4342da",
@@ -141,6 +141,25 @@ DART_CONSTRUCTOR_METADATA_SHA256 = {
     "891de80c7b782362c1aa44f92db6362acfc259da96b71cbe9972a14d56a9418d",
     "e40fa1e9413800deffa20eb84ee50a2388d7e4891f30ce75c7636fd84a88134e",
     "fce8d4cf3551078a18e1f65c9f4f5765baac851b001d0bf49d6a16131d4c7894",
+    "4adc6305e35a9b34d86a3e1b0aa689572d907521f1c9381c0a422d58d8b3370f",
+    "b14e09778b1e8dc06a6e921e2aa141dfb000a13f7c60c5f23b1e267ea8ad7e79",
+    "b6998b7aa8bf008406b3cee366a8bf68388af959d363b711b837119cbdc57994",
+    "873887244159de944a16e8ecd17d43b6f81c0fc1963e811a2afa3a20c7211fd5",
+    "0c585e0dcea914f1b0434f978c41896376cf1468504d59ddb8eeca09b6087275",
+    "45c8b4b3de204e83b3bd682de5fce280d0e27bea2fd948a686eabe100de1d49a",
+    "f4b2c6b84108f96db4b7c544df6e57259099860bde87ff08804768055b270c18",
+    "fd106c72fde8810ad8d088e542582d374beff2cffd7a59bdfd45e6cc9ee92345",
+    "12ec04c949da9dad178afb3773661816e7921daf593a269ff06514442b5cc586",
+    "34db85652e984772efefabe345863fb54f9c19b86ee0552ab4aaa0afc17df50e",
+    "cbed29cf606d0f68f652bc2e7bad37e8649ccc22fa189323da7bdd5a52aed8bd",
+    "4816fbea04a894039b0f7ca48b58a0301ee21a877960337ad158513683d026ed",
+    "6db9fa045f217d26d1da9e662ed6b79a5eb9772039145ea20fb227818c34e216",
+    "ee2376304e148e84b47e3697ee4fbd520896596c6268408266d157d47d53d330",
+    "171ea79b96be94009437c32b4188b29a321b03a1c388a1a679bca54a15812c88",
+    "a1ca5866f36f069ec9cf4aad8f1c9eb987923b3d6cc3d881631df421ccb1822f",
+    "6f626a3aca308d41ab6a5f3ace5a81157e793485d5ce7a505402a14185229f36",
+    "b09cd46d0768d1670ae95e882fadb2ceab24d5607b938c42095b0bd163ad6fb3",
+    "b7bde4dda9bc9819c9fabe087609952754bf5b95d718646ea9278fd61dc56ab9",
 }
 CODE_EXTS = {
     ".py", ".dart", ".kt", ".kts", ".java", ".js", ".ts", ".tsx", ".jsx",
@@ -200,7 +219,7 @@ SECRET_PATTERNS = [
     re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b"),
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{15,}\b"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
-    re.compile(r"(?:https?|wss?)://[^/\s:@]+:[^/\s@]+@", re.I),
+    re.compile(r"(?:https?|wss?)://[A-Za-z0-9._~%-]+:[A-Za-z0-9._~%-]+@", re.I),
     re.compile(r"\bAuthorization\s*[:=]\s*[\"']?(?:Bearer|Basic)\s+[A-Za-z0-9+/_.=-]{12,}", re.I),
 ]
 RAW_SECRET_PATTERNS = [re.compile(pattern.pattern.encode("ascii"), pattern.flags & ~re.UNICODE) for pattern in SECRET_PATTERNS]

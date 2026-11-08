@@ -1,5 +1,7 @@
 import 'dart:io';
+
 import 'package:path_provider/path_provider.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -58,7 +60,7 @@ class _SearchMatch {
 }
 
 class _ReaderPageState extends State<ReaderPage>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   final _viewer = PdfViewerController();
   final _highlight = ValueNotifier<_PageHighlight?>(null);
   final Map<int, PdfPageRawText?> _texts = {};
@@ -110,22 +112,70 @@ class _ReaderPageState extends State<ReaderPage>
 
   static const _window = MethodChannel('com.homelab.openreader_native/reader');
   static const _darkPageColors = ColorFilter.matrix([
-    -0.88, 0, 0, 0, 247,
-    0, -0.88, 0, 0, 249,
-    0, 0, -0.88, 0, 253,
-    0, 0, 0, 1, 0,
+    -0.88,
+    0,
+    0,
+    0,
+    247,
+    0,
+    -0.88,
+    0,
+    0,
+    249,
+    0,
+    0,
+    -0.88,
+    0,
+    253,
+    0,
+    0,
+    0,
+    1,
+    0,
   ]);
   static const _sepiaPageColors = ColorFilter.matrix([
-    0.94, 0.04, 0.0, 0, 8,
-    0.02, 0.89, 0.02, 0, 4,
-    0.0, 0.04, 0.76, 0, -8,
-    0, 0, 0, 1, 0,
+    0.94,
+    0.04,
+    0.0,
+    0,
+    8,
+    0.02,
+    0.89,
+    0.02,
+    0,
+    4,
+    0.0,
+    0.04,
+    0.76,
+    0,
+    -8,
+    0,
+    0,
+    0,
+    1,
+    0,
   ]);
   static const _contrastPageColors = ColorFilter.matrix([
-    -1.15, 0, 0, 0, 255,
-    0, -1.15, 0, 0, 255,
-    0, 0, -1.15, 0, 255,
-    0, 0, 0, 1, 0,
+    -1.15,
+    0,
+    0,
+    0,
+    255,
+    0,
+    -1.15,
+    0,
+    0,
+    255,
+    0,
+    0,
+    -1.15,
+    0,
+    255,
+    0,
+    0,
+    0,
+    1,
+    0,
   ]);
 
   String _wordSignature = '';
@@ -149,6 +199,7 @@ class _ReaderPageState extends State<ReaderPage>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _beamController = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 4),
@@ -258,8 +309,15 @@ class _ReaderPageState extends State<ReaderPage>
           }
         }
       }
-      if (_savedDocument != null &&
-          await ServerNarration(_savedDocument!).load() != null) {
+      ServerRecording? loadedRecording;
+      if (_savedDocument != null) {
+        try {
+          loadedRecording = await ServerNarration(_savedDocument!).load();
+        } on SavedServerTimingException {
+          loadedRecording = null;
+        }
+      }
+      if (_savedDocument != null && loadedRecording != null) {
         await widget.preferences.setString(
           'offline-source:${_savedDocument!.key}',
           'server',
@@ -426,6 +484,33 @@ class _ReaderPageState extends State<ReaderPage>
         setState(() => _page = page);
         if (changed && _positionRestored) {
           _revealScrollPill();
+          unawaited(
+            widget.preferences.setInt(
+              'doc-page:${widget.document['id']}',
+              page,
+            ),
+          );
+          if (!_playback.wantedPlaying &&
+              !_playback.preparing &&
+              _playback.connected) {
+            final currentSeg = _playback.plan
+                .where((s) => integer(s['ordinal']) == _playback.currentOrdinal)
+                .firstOrNull;
+            final currentPage = integer(
+              object(currentSeg?['locator'])['page'],
+              1,
+            );
+            if (currentPage != page) {
+              final nextSeg = _playback.plan
+                  .where(
+                    (s) => integer(object(s['locator'])['page'], 1) >= page,
+                  )
+                  .firstOrNull;
+              if (nextSeg != null) {
+                unawaited(_playback.selectAt(integer(nextSeg['ordinal'])));
+              }
+            }
+          }
         }
         unawaited(_loadText(page));
       },
@@ -507,7 +592,11 @@ class _ReaderPageState extends State<ReaderPage>
           (segment) => integer(segment['ordinal']) == _playback.currentOrdinal,
         )
         .firstOrNull;
-    unawaited(_goTo(integer(object(target?['locator'])['page'], 1)));
+    final targetPage = integer(
+      object(target?['locator'])['page'],
+      widget.preferences.getInt('doc-page:${widget.document['id']}') ?? 1,
+    );
+    unawaited(_goTo(targetPage));
   }
 
   void _paintWord() {
@@ -519,16 +608,21 @@ class _ReaderPageState extends State<ReaderPage>
         .firstOrNull;
     final pageNumber =
         word?.page ?? integer(object(segment?['locator'])['page'], 1);
-    final signature = '$ordinal:${word?.wordIndex ?? -1}:$pageNumber';
-    if (signature == _wordSignature) return;
-    _wordSignature = signature;
-    if (_follow && _playback.wantedPlaying && pageNumber != _page) {
+    final displayedPage = _viewer.isReady
+        ? (_viewer.pageNumber ?? _page)
+        : _page;
+    if (_follow &&
+        (_playback.wantedPlaying || _playback.preparing || word != null) &&
+        pageNumber != displayedPage) {
       if (_reflowMode) {
         setState(() => _page = pageNumber);
       } else {
         unawaited(_goTo(pageNumber));
       }
     }
+    final signature = '$ordinal:${word?.wordIndex ?? -1}:$pageNumber';
+    if (signature == _wordSignature && _texts.containsKey(pageNumber)) return;
+    _wordSignature = signature;
     if (!_viewer.isReady) return;
     unawaited(_loadText(pageNumber));
     final native = _texts[pageNumber];
@@ -600,16 +694,20 @@ class _ReaderPageState extends State<ReaderPage>
     );
   }
 
-  Future<void> _goTo(
-    int page, {
-    Duration duration = const Duration(milliseconds: 200),
-  }) async {
+  Future<void> _goTo(int page, {Duration duration = Duration.zero}) async {
     final maxPage = _effectiveMaxPages;
     if (page < 1 || page > maxPage) return;
     setState(() => _page = page);
+    unawaited(
+      widget.preferences.setInt('doc-page:${widget.document['id']}', page),
+    );
     if (_viewerLaidOut && _viewer.isReady && page <= _viewer.pageCount) {
+      await _loadText(page);
       await _viewer.goToPage(pageNumber: page, duration: duration);
-      if (mounted) await _loadText(page);
+      if (mounted) {
+        _wordSignature = '';
+        _paintWord();
+      }
     }
   }
 
@@ -655,9 +753,7 @@ class _ReaderPageState extends State<ReaderPage>
   Future<void> _readPage([int? targetPage]) async {
     final p = targetPage ?? _page;
     final segment = _playback.plan
-        .where(
-          (segment) => integer(object(segment['locator'])['page'], 1) >= p,
-        )
+        .where((segment) => integer(object(segment['locator'])['page'], 1) >= p)
         .firstOrNull;
     if (segment != null) {
       await _playback.startAt(integer(segment['ordinal']));
@@ -740,11 +836,11 @@ class _ReaderPageState extends State<ReaderPage>
       if (text.isEmpty) continue;
       final isHeading =
           (text.length <= 90 &&
-              !text.endsWith('.') &&
-              (RegExp(
-                    r'^(Chapter|Section|Part|Module|Phase|Topic|\d+[\.\)]\s|[A-Z][A-Z0-9\s\-:]{4,})',
-                  ).hasMatch(text) ||
-                  !seenPages.contains(page)));
+          !text.endsWith('.') &&
+          (RegExp(
+                r'^(Chapter|Section|Part|Module|Phase|Topic|\d+[\.\)]\s|[A-Z][A-Z0-9\s\-:]{4,})',
+              ).hasMatch(text) ||
+              !seenPages.contains(page)));
       if (isHeading && items.length < 150) {
         seenPages.add(page);
         items.add((
@@ -1032,10 +1128,8 @@ class _ReaderPageState extends State<ReaderPage>
                           }
                           return ListView.separated(
                             itemCount: sorted.length,
-                            separatorBuilder: (_, _) => const Divider(
-                              height: 1,
-                              color: Colors.white12,
-                            ),
+                            separatorBuilder: (_, _) =>
+                                const Divider(height: 1, color: Colors.white12),
                             itemBuilder: (context, index) {
                               final p = sorted[index];
                               final segs = byPage[p] ?? const [];
@@ -1444,7 +1538,10 @@ class _ReaderPageState extends State<ReaderPage>
                                   decoration: BoxDecoration(
                                     color: _obsidianCardBg,
                                     borderRadius: BorderRadius.circular(5),
-                                    border: Border.all(color: Colors.white24, width: 0.8),
+                                    border: Border.all(
+                                      color: Colors.white24,
+                                      width: 0.8,
+                                    ),
                                   ),
                                   child: const Text(
                                     'PDF',
@@ -1647,14 +1744,16 @@ class _ReaderPageState extends State<ReaderPage>
     onTap: enabled ? onTap : null,
   );
 
-
   String get _cleanPdfFileName {
     final raw = '${widget.document['name'] ?? 'Document.pdf'}'.trim();
     return raw.toLowerCase().endsWith('.pdf') ? raw : '$raw.pdf';
   }
 
   String get _cleanMp3FileName {
-    final base = _cleanPdfFileName.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+    final base = _cleanPdfFileName.replaceAll(
+      RegExp(r'\.pdf$', caseSensitive: false),
+      '',
+    );
     return '$base.mp3';
   }
 
@@ -1691,7 +1790,9 @@ class _ReaderPageState extends State<ReaderPage>
       });
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Saved to device: ${savedAt ?? _cleanPdfFileName}')),
+          SnackBar(
+            content: Text('Saved to device: ${savedAt ?? _cleanPdfFileName}'),
+          ),
         );
       }
     } catch (error) {
@@ -1714,9 +1815,9 @@ class _ReaderPageState extends State<ReaderPage>
       });
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not share PDF: $error')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Could not share PDF: $error')));
       }
     }
   }
@@ -1732,7 +1833,11 @@ class _ReaderPageState extends State<ReaderPage>
       });
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Saved MP3 to device: ${savedAt ?? _cleanMp3FileName}')),
+          SnackBar(
+            content: Text(
+              'Saved MP3 to device: ${savedAt ?? _cleanMp3FileName}',
+            ),
+          ),
         );
       }
     } catch (error) {
@@ -1756,9 +1861,9 @@ class _ReaderPageState extends State<ReaderPage>
       });
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not share MP3: $error')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Could not share MP3: $error')));
       }
     }
   }
@@ -1773,7 +1878,9 @@ class _ReaderPageState extends State<ReaderPage>
     if (pageText.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('No readable text on this page to share.')),
+          const SnackBar(
+            content: Text('No readable text on this page to share.'),
+          ),
         );
       }
       return;
@@ -1811,7 +1918,11 @@ class _ReaderPageState extends State<ReaderPage>
               padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
               child: Row(
                 children: [
-                  const Icon(Icons.share_outlined, color: _auroraTeal, size: 22),
+                  const Icon(
+                    Icons.share_outlined,
+                    color: _auroraTeal,
+                    size: 22,
+                  ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
@@ -1850,7 +1961,8 @@ class _ReaderPageState extends State<ReaderPage>
               title: _savingOffline
                   ? 'Saving to OpenReader Offline Library...'
                   : 'Save in OpenReader Offline Library',
-              enabled: !_savingOffline && _pdfBytes != null && _playback.connected,
+              enabled:
+                  !_savingOffline && _pdfBytes != null && _playback.connected,
               onTap: () {
                 Navigator.pop(sheetContext);
                 unawaited(_saveOffline(prepareAudio: false));
@@ -2043,13 +2155,21 @@ class _ReaderPageState extends State<ReaderPage>
         await target.close();
         return;
       }
-      final ordinal =
+      final preparedOrdinal = target.currentOrdinal;
+      final preparedSeg = target.plan
+          .where((row) => integer(row['ordinal']) == preparedOrdinal)
+          .firstOrNull;
+      final preparedPage = integer(object(preparedSeg?['locator'])['page'], 1);
+      final matched =
           matchingPassage(target.plan, passage, page, word) ??
           integer(
             target.plan
                 .where((row) => integer(object(row['locator'])['page']) >= page)
                 .firstOrNull?['ordinal'],
           );
+      final ordinal = (!wasPlaying && preparedPage > page)
+          ? preparedOrdinal
+          : matched;
       await target.selectAt(ordinal);
       if (saved != null &&
           !await widget.preferences.setString(
@@ -2066,6 +2186,16 @@ class _ReaderPageState extends State<ReaderPage>
         _wordSignature = '';
       });
       _playback.addListener(_onPlayback);
+      final targetSeg = _playback.plan
+          .where((row) => integer(row['ordinal']) == ordinal)
+          .firstOrNull;
+      final targetPage = integer(
+        object(targetSeg?['locator'])['page'],
+        widget.preferences.getInt('doc-page:${widget.document['id']}') ?? page,
+      );
+      if (targetPage >= 1 && targetPage != _page) {
+        unawaited(_goTo(targetPage));
+      }
       _onPlayback();
       unawaited(
         previous.close().catchError((Object error) {
@@ -2201,7 +2331,11 @@ class _ReaderPageState extends State<ReaderPage>
                 onPressed: _changingFullscreen
                     ? null
                     : () => _setFullscreen(false),
-                icon: const Icon(Icons.close_fullscreen_rounded, size: 19, color: Colors.white),
+                icon: const Icon(
+                  Icons.close_fullscreen_rounded,
+                  size: 19,
+                  color: Colors.white,
+                ),
               ),
             ],
           ),
@@ -2211,7 +2345,27 @@ class _ReaderPageState extends State<ReaderPage>
   );
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      if (_page >= 1) {
+        unawaited(
+          widget.preferences.setInt('doc-page:${widget.document['id']}', _page),
+        );
+      }
+      unawaited(_playback.flushProgress());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    if (_page >= 1) {
+      unawaited(
+        widget.preferences.setInt('doc-page:${widget.document['id']}', _page),
+      );
+    }
     _beamController.dispose();
     _scrollPillHideTimer?.cancel();
     _viewer.removeListener(_onViewerScrolled);
@@ -2317,11 +2471,7 @@ class _ReaderPageState extends State<ReaderPage>
             color: _obsidianSheetBg,
             child: Row(
               children: [
-                const Icon(
-                  Icons.subject_rounded,
-                  size: 18,
-                  color: _auroraTeal,
-                ),
+                const Icon(Icons.subject_rounded, size: 18, color: _auroraTeal),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -2595,8 +2745,7 @@ class _ReaderPageState extends State<ReaderPage>
                   });
                 },
                 onVerticalDragUpdate: (details) {
-                  final box =
-                      viewportContext.findRenderObject() as RenderBox?;
+                  final box = viewportContext.findRenderObject() as RenderBox?;
                   if (box == null) return;
                   final local = box.globalToLocal(details.globalPosition);
                   scrubAtLocalDy(local.dy);
@@ -2625,16 +2774,9 @@ class _ReaderPageState extends State<ReaderPage>
                     borderRadius: const BorderRadius.horizontal(
                       left: Radius.circular(22),
                     ),
-                    border: Border(
-                      left: BorderSide(
-                        color: _draggingScrollPill ? _auroraCyan : _auroraTeal,
-                        width: 2.5,
-                      ),
-                      top: const BorderSide(color: Colors.white12, width: 0.8),
-                      bottom: const BorderSide(
-                        color: Colors.white12,
-                        width: 0.8,
-                      ),
+                    border: Border.all(
+                      color: _draggingScrollPill ? _auroraCyan : _auroraTeal,
+                      width: 0.8,
                     ),
                     boxShadow: const [
                       BoxShadow(
@@ -2752,10 +2894,7 @@ class _ReaderPageState extends State<ReaderPage>
                   ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12.5,
-                  ),
+                  style: const TextStyle(color: Colors.white, fontSize: 12.5),
                 ),
               ),
             ],
@@ -2786,7 +2925,11 @@ class _ReaderPageState extends State<ReaderPage>
                   const SizedBox(width: 4),
                   IconButton(
                     tooltip: 'Back',
-                    icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 19, color: Colors.white),
+                    icon: const Icon(
+                      Icons.arrow_back_ios_new_rounded,
+                      size: 19,
+                      color: Colors.white,
+                    ),
                     onPressed: () => Navigator.maybePop(context),
                   ),
                   Container(width: 1, height: 22, color: Colors.white24),
@@ -2853,7 +2996,11 @@ class _ReaderPageState extends State<ReaderPage>
                   key: const Key('share-save-button'),
                   tooltip: 'Save to device or Share',
                   onPressed: _pdfBytes != null ? _showShareAndSaveSheet : null,
-                  icon: const Icon(Icons.ios_share_rounded, size: 20, color: Colors.white),
+                  icon: const Icon(
+                    Icons.ios_share_rounded,
+                    size: 20,
+                    color: Colors.white,
+                  ),
                 ),
                 _darkPageButton(),
                 _sourceButton(),
@@ -2863,7 +3010,11 @@ class _ReaderPageState extends State<ReaderPage>
                   onPressed: _changingFullscreen
                       ? null
                       : () => _setFullscreen(true),
-                  icon: const Icon(Icons.open_in_full_rounded, size: 19, color: Colors.white),
+                  icon: const Icon(
+                    Icons.open_in_full_rounded,
+                    size: 19,
+                    color: Colors.white,
+                  ),
                 ),
                 // Sleek rounded square ⋮ overflow button with subtle teal border
                 Padding(
@@ -3089,7 +3240,9 @@ class _ReaderPageState extends State<ReaderPage>
               child: SizedBox(
                 height: 2,
                 child: LinearProgressIndicator(
-                  value: _effectiveMaxPages > 0 ? (_page / _effectiveMaxPages).clamp(0.0, 1.0) : 0.0,
+                  value: _effectiveMaxPages > 0
+                      ? (_page / _effectiveMaxPages).clamp(0.0, 1.0)
+                      : 0.0,
                   backgroundColor: const Color(0xff2b2723),
                   color: _auroraTeal,
                 ),
@@ -3101,270 +3254,275 @@ class _ReaderPageState extends State<ReaderPage>
               decoration: BoxDecoration(
                 color: _obsidianSheetBg,
                 borderRadius: BorderRadius.circular(18),
-                border: Border.all(
-                  color: const Color(0xff332e29),
-                ),
+                border: Border.all(color: const Color(0xff332e29)),
               ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_playback.preparing)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: const LinearProgressIndicator(
-                        minHeight: 2.5,
-                        color: _auroraTeal,
-                        backgroundColor: Colors.white12,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_playback.preparing)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: const LinearProgressIndicator(
+                          minHeight: 2.5,
+                          color: _auroraTeal,
+                          backgroundColor: Colors.white12,
+                        ),
                       ),
                     ),
-                  ),
 
-                // Live Karaoke Mini-Caption Pill when playing & full drawer is closed
-                if (isPlaying && !_transcriptVisible)
-                  _buildLiveKaraokeMiniPill(),
+                  // Live Karaoke Mini-Caption Pill when playing & full drawer is closed
+                  if (isPlaying && !_transcriptVisible)
+                    _buildLiveKaraokeMiniPill(),
 
-                if (showAudioScrubber)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(4, 2, 4, 2),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
-                          children: [
-                            IconButton(
-                              visualDensity: VisualDensity.compact,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(
-                                minWidth: 30,
-                                minHeight: 26,
+                  if (showAudioScrubber)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 2, 4, 2),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            children: [
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 30,
+                                  minHeight: 26,
+                                ),
+                                tooltip: 'Previous passage',
+                                onPressed:
+                                    !_playback.connected ||
+                                        _playback.preparing ||
+                                        _switchingSource
+                                    ? null
+                                    : () {
+                                        final previous = _playback.plan
+                                            .where(
+                                              (segment) =>
+                                                  integer(segment['ordinal']) <
+                                                  _playback.currentOrdinal,
+                                            )
+                                            .lastOrNull;
+                                        if (previous != null) {
+                                          unawaited(
+                                            _playback.startAt(
+                                              integer(previous['ordinal']),
+                                            ),
+                                          );
+                                        }
+                                      },
+                                icon: const Icon(
+                                  Icons.skip_previous_rounded,
+                                  color: Colors.white,
+                                  size: 20,
+                                ),
                               ),
-                              tooltip: 'Previous passage',
-                              onPressed:
-                                  !_playback.connected ||
-                                      _playback.preparing ||
-                                      _switchingSource
-                                  ? null
-                                  : () {
-                                      final previous = _playback.plan
-                                          .where(
-                                            (segment) =>
-                                                integer(segment['ordinal']) <
-                                                _playback.currentOrdinal,
-                                          )
-                                          .lastOrNull;
-                                      if (previous != null) {
-                                        unawaited(
-                                          _playback.startAt(
-                                            integer(previous['ordinal']),
+                              Text(
+                                totalDurationMs > 0
+                                    ? _formatMs(_playback.currentMs)
+                                    : '${currentOrd + 1}',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: Colors.white70,
+                                ),
+                              ),
+                              Expanded(
+                                child: SliderTheme(
+                                  data: SliderTheme.of(context).copyWith(
+                                    trackHeight: 2.5,
+                                    activeTrackColor: _auroraTeal,
+                                    inactiveTrackColor: Colors.white24,
+                                    thumbColor: _auroraCyan,
+                                    thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 5.5,
+                                    ),
+                                    overlayShape: const RoundSliderOverlayShape(
+                                      overlayRadius: 12,
+                                    ),
+                                  ),
+                                  child: Slider(
+                                    min: 0,
+                                    max: math
+                                        .max(1, totalPassages - 1)
+                                        .toDouble(),
+                                    value: currentOrd
+                                        .clamp(
+                                          0,
+                                          math.max(1, totalPassages - 1),
+                                        )
+                                        .toDouble(),
+                                    onChanged:
+                                        !_playback.connected ||
+                                            _playback.preparing ||
+                                            _switchingSource ||
+                                            totalPassages <= 1
+                                        ? null
+                                        : (value) => setState(
+                                            () => _scrubPassage = value,
                                           ),
+                                    onChangeEnd: (value) {
+                                      final targetOrd = value.round();
+                                      setState(() => _scrubPassage = null);
+                                      if (_playback.wantedPlaying) {
+                                        unawaited(_playback.startAt(targetOrd));
+                                      } else {
+                                        unawaited(
+                                          _playback.selectAt(targetOrd),
                                         );
                                       }
                                     },
-                              icon: const Icon(
-                                Icons.skip_previous_rounded,
-                                color: Colors.white,
-                                size: 20,
-                              ),
-                            ),
-                            Text(
-                              totalDurationMs > 0
-                                  ? _formatMs(_playback.currentMs)
-                                  : '${currentOrd + 1}',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: Colors.white70,
-                              ),
-                            ),
-                            Expanded(
-                              child: SliderTheme(
-                                data: SliderTheme.of(context).copyWith(
-                                  trackHeight: 2.5,
-                                  activeTrackColor: _auroraTeal,
-                                  inactiveTrackColor: Colors.white24,
-                                  thumbColor: _auroraCyan,
-                                  thumbShape: const RoundSliderThumbShape(
-                                    enabledThumbRadius: 5.5,
-                                  ),
-                                  overlayShape: const RoundSliderOverlayShape(
-                                    overlayRadius: 12,
-                                  ),
-                                ),
-                                child: Slider(
-                                  min: 0,
-                                  max: math.max(1, totalPassages - 1).toDouble(),
-                                  value: currentOrd
-                                      .clamp(0, math.max(1, totalPassages - 1))
-                                      .toDouble(),
-                                  onChanged:
-                                      !_playback.connected ||
-                                          _playback.preparing ||
-                                          _switchingSource ||
-                                          totalPassages <= 1
-                                      ? null
-                                      : (value) => setState(
-                                          () => _scrubPassage = value,
-                                        ),
-                                  onChangeEnd: (value) {
-                                    final targetOrd = value.round();
-                                    setState(() => _scrubPassage = null);
-                                    if (_playback.wantedPlaying) {
-                                      unawaited(_playback.startAt(targetOrd));
-                                    } else {
-                                      unawaited(_playback.selectAt(targetOrd));
-                                    }
-                                  },
-                                ),
-                              ),
-                            ),
-                            Text(
-                              totalDurationMs > 0
-                                  ? _formatMs(totalDurationMs)
-                                  : '$totalPassages',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: Colors.white70,
-                              ),
-                            ),
-                            IconButton(
-                              visualDensity: VisualDensity.compact,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(
-                                minWidth: 30,
-                                minHeight: 26,
-                              ),
-                              tooltip: 'Next passage',
-                              onPressed:
-                                  !_playback.connected ||
-                                      _playback.preparing ||
-                                      _switchingSource
-                                  ? null
-                                  : () {
-                                      final next = _playback.plan
-                                          .where(
-                                            (segment) =>
-                                                integer(segment['ordinal']) >
-                                                _playback.currentOrdinal,
-                                          )
-                                          .firstOrNull;
-                                      if (next != null) {
-                                        unawaited(
-                                          _playback.startAt(
-                                            integer(next['ordinal']),
-                                          ),
-                                        );
-                                      }
-                                    },
-                              icon: const Icon(
-                                Icons.skip_next_rounded,
-                                color: Colors.white,
-                                size: 20,
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            InkWell(
-                              borderRadius: BorderRadius.circular(12),
-                              onTap: _showVoiceAndSpeedSheet,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: _obsidianCardBg,
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(
-                                    color: _auroraTeal.withValues(alpha: 0.4),
-                                  ),
-                                ),
-                                child: Text(
-                                  '${_playback.speed}x',
-                                  style: const TextStyle(
-                                    color: _auroraTeal,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
-                        Text(
-                          _switchingSource
-                              ? 'Switching voice source...'
-                              : _playback.status,
-                          key: const Key('playback-status'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: _playback.error != null
-                                ? Colors.redAccent
-                                : Colors.white54,
+                              Text(
+                                totalDurationMs > 0
+                                    ? _formatMs(totalDurationMs)
+                                    : '$totalPassages',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: Colors.white70,
+                                ),
+                              ),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 30,
+                                  minHeight: 26,
+                                ),
+                                tooltip: 'Next passage',
+                                onPressed:
+                                    !_playback.connected ||
+                                        _playback.preparing ||
+                                        _switchingSource
+                                    ? null
+                                    : () {
+                                        final next = _playback.plan
+                                            .where(
+                                              (segment) =>
+                                                  integer(segment['ordinal']) >
+                                                  _playback.currentOrdinal,
+                                            )
+                                            .firstOrNull;
+                                        if (next != null) {
+                                          unawaited(
+                                            _playback.startAt(
+                                              integer(next['ordinal']),
+                                            ),
+                                          );
+                                        }
+                                      },
+                                icon: const Icon(
+                                  Icons.skip_next_rounded,
+                                  color: Colors.white,
+                                  size: 20,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              InkWell(
+                                borderRadius: BorderRadius.circular(12),
+                                onTap: _showVoiceAndSpeedSheet,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: _obsidianCardBg,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: _auroraTeal.withValues(alpha: 0.4),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    '${_playback.speed}x',
+                                    style: const TextStyle(
+                                      color: _auroraTeal,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                      ],
+                          Text(
+                            _switchingSource
+                                ? 'Switching voice source...'
+                                : _playback.status,
+                            key: const Key('playback-status'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: _playback.error != null
+                                  ? Colors.redAccent
+                                  : Colors.white54,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    Offstage(
+                      offstage: true,
+                      child: Text(
+                        _playback.status,
+                        key: const Key('playback-status'),
+                      ),
                     ),
-                  )
-                else
-                  Offstage(
-                    offstage: true,
-                    child: Text(
-                      _playback.status,
-                      key: const Key('playback-status'),
-                    ),
-                  ),
 
-                // Main 5-item Editorial Toolbar
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    _adobeBottomBarItem(
-                      itemKey: const Key('play-pause'),
-                      icon: isPlaying
-                          ? Icons.pause_circle_outline_rounded
-                          : Icons.play_circle_outline_rounded,
-                      label: _playback.error != null
-                          ? 'Retry'
-                          : isPlaying
-                          ? 'Pause'
-                          : 'Listen',
-                      active: isPlaying,
-                      enabled:
-                          _playback.connected &&
-                          !_playback.preparing &&
-                          !_switchingSource,
-                      onTap: _playback.toggle,
-                    ),
-                    _adobeBottomBarItem(
-                      icon: Icons.record_voice_over_outlined,
-                      label: 'Read page',
-                      enabled: _playback.connected && !_playback.preparing,
-                      onTap: () => _readPage(_page),
-                    ),
-                    _adobeBottomBarItem(
-                      itemKey: const Key('toggle-transcript'),
-                      icon: Icons.short_text_rounded,
-                      label: 'Follow text',
-                      active: _transcriptVisible,
-                      onTap: () =>
-                          setState(() => _transcript = !_transcriptVisible),
-                    ),
-                    _adobeBottomBarItem(
-                      icon: Icons.grid_view_outlined,
-                      label: 'Pages',
-                      onTap: () => _showNavigationSheet(initialTab: 1),
-                    ),
-                    _adobeBottomBarItem(
-                      icon: Icons.tune_rounded,
-                      label: 'Options',
-                      onTap: _showAdobeMoreSheet,
-                    ),
-                  ],
-                ),
-              ],
-            ),
+                  // Main 5-item Editorial Toolbar
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    children: [
+                      _adobeBottomBarItem(
+                        itemKey: const Key('play-pause'),
+                        icon: isPlaying
+                            ? Icons.pause_circle_outline_rounded
+                            : Icons.play_circle_outline_rounded,
+                        label: _playback.error != null
+                            ? 'Retry'
+                            : isPlaying
+                            ? 'Pause'
+                            : 'Listen',
+                        active: isPlaying,
+                        enabled:
+                            _playback.connected &&
+                            !_playback.preparing &&
+                            !_switchingSource,
+                        onTap: _playback.toggle,
+                      ),
+                      _adobeBottomBarItem(
+                        icon: Icons.record_voice_over_outlined,
+                        label: 'Read page',
+                        enabled: _playback.connected && !_playback.preparing,
+                        onTap: () => _readPage(_page),
+                      ),
+                      _adobeBottomBarItem(
+                        itemKey: const Key('toggle-transcript'),
+                        icon: Icons.short_text_rounded,
+                        label: 'Follow text',
+                        active: _transcriptVisible,
+                        onTap: () =>
+                            setState(() => _transcript = !_transcriptVisible),
+                      ),
+                      _adobeBottomBarItem(
+                        icon: Icons.grid_view_outlined,
+                        label: 'Pages',
+                        onTap: () => _showNavigationSheet(initialTab: 1),
+                      ),
+                      _adobeBottomBarItem(
+                        icon: Icons.tune_rounded,
+                        label: 'Options',
+                        onTap: _showAdobeMoreSheet,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ],
         ),

@@ -13,18 +13,25 @@ import 'server_narration.dart';
 Future<void> showPrepareAudio(
   BuildContext context,
   OfflineDocument document,
-  String voice,
-) async {
+  String voice, {
+  bool repairSynchronization = false,
+}) async {
   final hidden = await showDialog<bool>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => _PrepareAudioDialog(document: document, voice: voice),
+    builder: (_) => _PrepareAudioDialog(
+      document: document,
+      voice: voice,
+      repairSynchronization: repairSynchronization,
+    ),
   );
   if (hidden == true && context.mounted) {
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      const SnackBar(
+      SnackBar(
         content: Text(
-          'Server work continues. Reopen Prepare entire PDF audio and tap Resume to check progress and finish downloading.',
+          repairSynchronization
+              ? 'Synchronization repair paused. Your audio is kept. Reopen Repair saved server synchronization to finish.'
+              : 'Server work continues. Reopen Prepare entire PDF audio and tap Resume to check progress and finish downloading.',
         ),
       ),
     );
@@ -32,9 +39,14 @@ Future<void> showPrepareAudio(
 }
 
 class _PrepareAudioDialog extends StatefulWidget {
-  const _PrepareAudioDialog({required this.document, required this.voice});
+  const _PrepareAudioDialog({
+    required this.document,
+    required this.voice,
+    required this.repairSynchronization,
+  });
   final OfflineDocument document;
   final String voice;
+  final bool repairSynchronization;
   @override
   State<_PrepareAudioDialog> createState() => _PrepareAudioDialogState();
 }
@@ -55,20 +67,24 @@ class _PrepareAudioDialogState extends State<_PrepareAudioDialog> {
   @override
   void initState() {
     super.initState();
+    if (widget.repairSynchronization) {
+      _generator = 'server';
+      _generatorChosen = true;
+    }
     unawaited(_restorePending());
   }
 
   Future<void> _restorePending() async {
     try {
       final preferences = await SharedPreferences.getInstance();
-      if (mounted &&
-          !_running &&
-          !_generatorChosen &&
+      final hasServer = (preferences.getString('server') ?? '').isNotEmpty;
+      final pending =
           preferences.getBool(ServerNarration.pendingKey(widget.document)) ==
-              true) {
+          true;
+      if (mounted && !_running && !_generatorChosen && (pending || hasServer)) {
         setState(() {
           _generator = 'server';
-          _serverPending = true;
+          _serverPending = pending;
         });
       }
     } catch (error) {
@@ -90,6 +106,23 @@ class _PrepareAudioDialogState extends State<_PrepareAudioDialog> {
     try {
       if (!await api.restore()) {
         throw const ReaderException('Sign into your OpenReader server again.');
+      }
+      if (widget.repairSynchronization) {
+        setState(() => _serverStarted = true);
+        final complete = await ServerNarration(widget.document).repair(
+          api,
+          canceled: () => _cancel || !mounted,
+          onProgress: (message, progress) {
+            if (mounted) {
+              setState(() {
+                _serverStatus = message;
+                _serverProgress = progress;
+              });
+            }
+          },
+        );
+        if (mounted && complete) setState(() => _serverComplete = true);
+        return;
       }
       var document = widget.document.document;
       if (widget.document.importedOnPhone) {
@@ -193,7 +226,10 @@ class _PrepareAudioDialogState extends State<_PrepareAudioDialog> {
             'Audio saved, but its pending reminder could not be cleared.',
           );
         }
-        if (mounted) setState(() => _serverComplete = true);
+        if (mounted) {
+          setState(() => _serverComplete = true);
+          Navigator.pop(context, false);
+        }
       }
     } finally {
       api.close();
@@ -272,7 +308,11 @@ class _PrepareAudioDialogState extends State<_PrepareAudioDialog> {
       }
     },
     child: AlertDialog(
-      title: const Text('Prepare entire PDF audio'),
+      title: Text(
+        widget.repairSynchronization
+            ? 'Repair saved server synchronization'
+            : 'Prepare entire PDF audio',
+      ),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -280,47 +320,53 @@ class _PrepareAudioDialogState extends State<_PrepareAudioDialog> {
           children: [
             Text('${widget.document.document['name']}'),
             const SizedBox(height: 8),
-            DropdownButtonFormField<String>(
-              key: ValueKey('preparation-generator-$_generator'),
-              initialValue: _generator,
-              decoration: const InputDecoration(
-                labelText: 'Generate audio using',
+            if (!widget.repairSynchronization)
+              DropdownButtonFormField<String>(
+                key: ValueKey('preparation-generator-$_generator'),
+                initialValue: _generator,
+                decoration: const InputDecoration(
+                  labelText: 'Generate audio using',
+                ),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'phone',
+                    child: Text('Phone / offline voice'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'server',
+                    child: Text('Server / save on phone'),
+                  ),
+                ],
+                onChanged: _running
+                    ? null
+                    : (value) => setState(() {
+                        _generatorChosen = true;
+                        _generator = value!;
+                        _error = null;
+                      }),
               ),
-              items: const [
-                DropdownMenuItem(
-                  value: 'phone',
-                  child: Text('Phone / offline voice'),
-                ),
-                DropdownMenuItem(
-                  value: 'server',
-                  child: Text('Server / save on phone'),
-                ),
-              ],
-              onChanged: _running
-                  ? null
-                  : (value) => setState(() {
-                      _generatorChosen = true;
-                      _generator = value!;
-                      _error = null;
-                    }),
-            ),
             const SizedBox(height: 8),
             Text(
-              _generator == 'phone'
+              widget.repairSynchronization
+                  ? 'Recover exact passage durations and word timings for this recording. '
+                        'Your downloaded audio is kept; no whole-book regeneration or download is needed. '
+                        'Keep this screen open until synchronization is repaired.'
+                  : _generator == 'phone'
                   ? 'Voice: ${offlineVoices[widget.voice]}'
                   : 'Voice: your current server voice and blend',
             ),
             const SizedBox(height: 12),
-            Text(
-              _generator == 'phone'
-                  ? 'Generate and permanently save all narration on this phone before reading. '
-                        'Audio uses roughly 3 MB per minute and is kept until you remove it. '
-                        'Keep this screen open; stopped or interrupted work can resume.'
-                  : 'Generate on your server, then download the complete MP3 and PDF word timings '
-                        'to this phone. Playback needs no server, internet, or voice pack. '
-                        'Once the server starts, tap Hide to keep using the app. Server generation continues. '
-                        'Hiding pauses downloads to this phone; reopen this screen and tap Resume to finish.',
-            ),
+            if (!widget.repairSynchronization)
+              Text(
+                _generator == 'phone'
+                    ? 'Generate and permanently save all narration on this phone before reading. '
+                          'Audio uses roughly 3 MB per minute and is kept until you remove it. '
+                          'Keep this screen open; stopped or interrupted work can resume.'
+                    : 'Generate on your server, then download the complete MP3 and PDF word timings '
+                          'to this phone. Playback needs no server, internet, or voice pack. '
+                          'Once the server starts, tap Hide to keep using the app. Server generation continues. '
+                          'Hiding pauses downloads to this phone; reopen this screen and tap Resume to finish.',
+              ),
             if (_generator == 'server' &&
                 _serverPending &&
                 !_running &&
@@ -395,7 +441,10 @@ class _PrepareAudioDialogState extends State<_PrepareAudioDialog> {
             key: const Key('start-prepare-audio'),
             onPressed: _prepare,
             child: Text(
-              _progress == null && !(_generator == 'server' && _serverPending)
+              widget.repairSynchronization
+                  ? 'Repair synchronization'
+                  : _progress == null &&
+                        !(_generator == 'server' && _serverPending)
                   ? 'Prepare all audio'
                   : 'Resume',
             ),

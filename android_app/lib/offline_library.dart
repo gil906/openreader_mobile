@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -28,6 +29,7 @@ class _OfflineLibraryPageState extends State<OfflineLibraryPage> {
   List<OfflineDocument> _documents = [];
   Map<String, NarrationProgress> _narrations = {};
   Set<String> _serverRecordings = {};
+  Set<String> _timingRepairs = {};
   bool _installed = false;
   bool _busy = true;
   bool _downloading = false;
@@ -93,13 +95,18 @@ class _OfflineLibraryPageState extends State<OfflineLibraryPage> {
       final installed = await _store!.packInstalled;
       final narrations = <String, NarrationProgress>{};
       final serverRecordings = <String>{};
+      final timingRepairs = <String>{};
       for (final document in documents) {
         narrations[document.key] = await SavedNarration(
           document,
           _voice,
         ).progress();
-        if (await ServerNarration(document).load() != null) {
-          serverRecordings.add(document.key);
+        try {
+          if (await ServerNarration(document).load() != null) {
+            serverRecordings.add(document.key);
+          }
+        } on SavedServerTimingException {
+          timingRepairs.add(document.key);
         }
       }
       if (mounted) {
@@ -108,6 +115,7 @@ class _OfflineLibraryPageState extends State<OfflineLibraryPage> {
           _installed = installed;
           _narrations = narrations;
           _serverRecordings = serverRecordings;
+          _timingRepairs = timingRepairs;
         });
       }
     } catch (error) {
@@ -324,10 +332,18 @@ class _OfflineLibraryPageState extends State<OfflineLibraryPage> {
     await _refresh();
   }
 
-  Future<void> _prepareDocument(OfflineDocument document) async {
+  Future<void> _prepareDocument(
+    OfflineDocument document, {
+    bool repairSynchronization = false,
+  }) async {
     setState(() => _busy = true);
     try {
-      await showPrepareAudio(context, document, _voice);
+      await showPrepareAudio(
+        context,
+        document,
+        _voice,
+        repairSynchronization: repairSynchronization,
+      );
       await _refresh();
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -507,6 +523,8 @@ class _OfflineLibraryPageState extends State<OfflineLibraryPage> {
                 subtitle: Text(
                   _serverRecordings.contains(document.key)
                       ? 'PDF + server voice saved / ready offline'
+                      : _timingRepairs.contains(document.key)
+                      ? 'Saved audio kept / repair synchronization'
                       : widget.preferences.getBool(
                               ServerNarration.pendingKey(document),
                             ) ==
@@ -522,12 +540,21 @@ class _OfflineLibraryPageState extends State<OfflineLibraryPage> {
                   enabled: !_busy,
                   onSelected: (value) {
                     if (value == 'prepare') _prepareDocument(document);
+                    if (value == 'repair-timing') {
+                      _prepareDocument(document, repairSynchronization: true);
+                    }
                     if (value == 'save-device') _saveToDownloads(document);
                     if (value == 'share') _shareDocument(document);
                     if (value == 'audio') _removeNarration(document);
                     if (value == 'remove') _remove(document);
                   },
                   itemBuilder: (_) => [
+                    if (_serverRecordings.contains(document.key) ||
+                        _timingRepairs.contains(document.key))
+                      const PopupMenuItem(
+                        value: 'repair-timing',
+                        child: Text('Repair saved server synchronization'),
+                      ),
                     PopupMenuItem(
                       value: 'prepare',
                       enabled: buildOfflinePlan(document.payload).isNotEmpty,

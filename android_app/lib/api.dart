@@ -22,8 +22,9 @@ int integer(Object? value, [int fallback = 0]) =>
     value is num ? value.toInt() : fallback;
 
 class ReaderException implements Exception {
-  const ReaderException(this.message);
+  const ReaderException(this.message, {this.statusCode});
   final String message;
+  final int? statusCode;
   @override
   String toString() => message;
 }
@@ -96,6 +97,7 @@ class OpenReaderApi {
 
   Future<Json> get(String path) => _json('GET', path);
   Future<Json> post(String path, [Json? body]) => _json('POST', path, body);
+  Future<Json> put(String path, [Json? body]) => _json('PUT', path, body);
 
   Future<bool> downloadAudio(
     String url,
@@ -242,6 +244,12 @@ class OpenReaderApi {
     final response =
         await (method == 'GET'
                 ? _transport.get(uri, headers: _headers)
+                : method == 'PUT'
+                ? _transport.put(
+                    uri,
+                    headers: _headers,
+                    body: jsonEncode(body ?? {}),
+                  )
                 : _transport.post(
                     uri,
                     headers: _headers,
@@ -348,6 +356,7 @@ class OpenReaderApi {
     }
     throw ReaderException(
       message ?? 'OpenReader returned HTTP ${response.statusCode}.',
+      statusCode: response.statusCode,
     );
   }
 

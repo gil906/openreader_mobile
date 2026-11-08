@@ -25,11 +25,12 @@ HighlightWord? wordAt(List<Json> timeline, int milliseconds) {
     }
     final alignment = object(segment['alignment']);
     final words = objects(alignment['words']);
+    if (words.isEmpty) return null;
     final seconds = (milliseconds - start) / 1000;
     for (var i = words.length - 1; i >= 0; i--) {
       final word = words[i];
       final from = (word['startSec'] as num?)?.toDouble() ?? 0;
-      if (seconds >= from) {
+      if (seconds >= from || i == 0) {
         return HighlightWord(
           text: word['text'] as String? ?? '',
           start: integer(word['charStart'], -1),

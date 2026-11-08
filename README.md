@@ -16,11 +16,22 @@
   <a href="#privacy-is-a-release-requirement">Privacy</a>
 </p>
 
-> **v1.3.1:** adds **Hide** to server audio preparation so you can keep using
-> the app while the server generates narration. Reopen preparation to resume
-> monitoring and finish downloading the recording.
-> Install the signed APK from [Releases](https://github.com/gil906/openreader_mobile/releases/tag/v1.3.1).
+> **v1.4.4:** fixes saved server narration drifting pages away from the spoken
+> audio. Passage boundaries now require exact cached audio durations, including
+> when an old server timing session has expired.
+> Install the signed APK from [Releases](https://github.com/gil906/openreader_mobile/releases/tag/v1.4.4).
 > Existing phone narration checkpoints and the installed voice pack are preserved.
+
+**Repair an existing out-of-sync recording:** connect to its original server,
+open **Offline library**, and choose **Repair saved server synchronization**
+from the PDF's menu. This replaces only the timing metadata, preserving the
+downloaded audio and its original voice. No full-book regeneration or MP3
+download is needed. Keep the repair dialog open until it finishes.
+
+The app no longer invents passage durations if timing retrieval fails.
+Previously saved unverified timings are explicitly flagged for repair rather
+than used to highlight the wrong page. Word-level timing can still be
+approximate when alignment is absent, but passage duration must be exact.
 
 ## What this app is
 
@@ -41,7 +52,7 @@ The app has three deliberately separate speech paths:
 EPUB, DOCX, and other web-only workflows are **future work**, not native features.
 The optional upstream web application has a different feature set.
 
-## The v1.3.1 experience
+## The v1.4.4 experience
 
 The native update has been validated on Android test builds:
 
@@ -128,11 +139,11 @@ See the [screenshot provenance requirements](docs/screenshots/README.md).
 
 ### Android APK
 
-1. Open the public [v1.3.1 release](https://github.com/gil906/openreader_mobile/releases/tag/v1.3.1).
-2. Download `OpenReader-Native-v1.3.1.apk` and `SHA256SUMS`.
+1. Open the public [v1.4.4 release](https://github.com/gil906/openreader_mobile/releases/tag/v1.4.4).
+2. Download `OpenReader-Native-v1.4.4.apk` and `SHA256SUMS`.
 3. Check its checksum against the release manifest. For example, on a desktop:
    ```sh
-   sha256sum OpenReader-Native-v1.3.1.apk
+   sha256sum OpenReader-Native-v1.4.4.apk
    ```
 4. Transfer/open the APK on Android and allow installation from that source if
    Android prompts. Turn that permission off again when finished.
@@ -159,7 +170,7 @@ on port **3005**. The download container is not the document server.
 | Size | Approximately 324 MiB |
 | Quality | Full-quality model, not an app-side quantized substitute |
 | SHA-256 | `abaff9787f8b73c28dc2876c7610bcc162b0fc29cd6fa7556af72e20b8f9e8d7` |
-| Public source | [v1.3.1 voice pack](https://github.com/gil906/openreader_mobile/releases/download/v1.3.1/kokoro-english-v1.zip) |
+| Public source | [v1.4.4 voice pack](https://github.com/gil906/openreader_mobile/releases/download/v1.4.4/kokoro-english-v1.zip) |
 
 Download and install the pack through the app's offline voice setup. Keep the
 network connection available during the initial download. Verify the pinned
@@ -224,7 +235,7 @@ The supplied Compose file uses upstream images unchanged:
 |---|---|---|
 | `openreader` | `ghcr.io/richardr1126/openreader:v5.4.1`; includes its own embedded compute worker | Loopback `3003` app and `8081` worker |
 | `kokoro` | `ghcr.io/remsky/kokoro-fastapi-cpu:v0.2.4`; OpenAI-compatible speech provider | Internal `8880` only |
-| `downloads` | Locally loaded `ghcr.io/gil906/openreader_mobile:v1.3.1`; public static installer assets | `3005` → container `80`; optional profile |
+| `downloads` | Locally loaded `ghcr.io/gil906/openreader_mobile:v1.4.4`; public static installer assets | `3005` → container `80`; optional profile |
 
 **Kokoro FastAPI is not OpenReader's compute worker.** The app's embedded worker
 handles processing and signed audio playback; Kokoro is the internal speech
@@ -301,20 +312,20 @@ voice pack + matching source + checksums + download page**. It does not contain
 the Flutter build toolchain, server application, accounts, documents, model
 caches outside the pinned release pack, or credentials.
 
-Image tag: `ghcr.io/gil906/openreader_mobile:v1.3.1`. This is also the tag restored
+Image tag: `ghcr.io/gil906/openreader_mobile:v1.4.4`. This is also the tag restored
 by `docker load`; **it does not imply public GHCR availability**.
 
 ### Recommended: download the public release image and load it
 
-The required container delivery path for v1.3.1 is the public release asset
-**`openreader_mobile-container-v1.3.1.tar.gz`**, exported with `docker save`.
+The required container delivery path for v1.4.4 is the public release asset
+**`openreader_mobile-container-v1.4.4.tar.gz`**, exported with `docker save`.
 It does not require GHCR access, a registry login, or an account token.
 
 1. Obtain [`compose.downloads.yaml`](compose.downloads.yaml) from the public
    repository checkout. The release's app-only source ZIP does not contain
    the deployment files.
-2. From the [v1.3.1 release](https://github.com/gil906/openreader_mobile/releases/tag/v1.3.1),
-   download `openreader_mobile-container-v1.3.1.tar.gz` and
+2. From the [v1.4.4 release](https://github.com/gil906/openreader_mobile/releases/tag/v1.4.4),
+   download `openreader_mobile-container-v1.4.4.tar.gz` and
    `SHA256SUMS`. The published archive is **linux/amd64**; it does not
    automatically select an architecture. Native ARM hosts should rebuild from
    the public installer assets with the pinned multi-platform Dockerfile on
@@ -324,7 +335,7 @@ It does not require GHCR access, a registry login, or an account token.
 ```sh
 grep -E '^[0-9a-fA-F]{64} [ *]openreader_mobile-container-v1\.2\.0\.tar\.gz$' SHA256SUMS |
   sha256sum --strict --check -
-gzip -dc openreader_mobile-container-v1.3.1.tar.gz | docker load
+gzip -dc openreader_mobile-container-v1.4.4.tar.gz | docker load
 docker compose -f compose.downloads.yaml up -d --pull never --no-build
 ```
 
@@ -369,7 +380,7 @@ needed for the exact APK, not a private development checkout.
 
 ```sh
 python3 tools/prepare-downloads.py --from-dir ./dist-input
-docker build -t ghcr.io/gil906/openreader_mobile:v1.3.1 .
+docker build -t ghcr.io/gil906/openreader_mobile:v1.4.4 .
 docker compose -f compose.downloads.yaml up -d --pull never --no-build
 ```
 
@@ -379,17 +390,17 @@ output after failure. The Docker context uses a positive allowlist, and the
 Dockerfile copies only the five expected public files. No signing material is
 passed into the image, and no document/data mount is attached to it.
 
-### Alternative: rebuild from exactly the v1.3.1 public installer assets
+### Alternative: rebuild from exactly the v1.4.4 public installer assets
 
 ```sh
 python3 tools/prepare-downloads.py
 # For independently trusted APK/source checksums, also supply:
 # python3 tools/prepare-downloads.py --checksums ./trusted-SHA256SUMS
-docker build -t ghcr.io/gil906/openreader_mobile:v1.3.1 .
+docker build -t ghcr.io/gil906/openreader_mobile:v1.4.4 .
 ```
 
 This downloads only the three named assets and checksum manifest from the fixed
-public v1.3.1 release, verifies all hashes, and performs local artifact checks.
+public v1.4.4 release, verifies all hashes, and performs local artifact checks.
 The voice pack has a separately pinned hash. A manifest downloaded from the same
 release establishes transfer integrity, **not independent publisher authenticity**.
 Verify APK signing identity and retain an independently trusted manifest for
@@ -414,7 +425,7 @@ or the image to work around that.
 Only if maintainers have explicitly verified anonymous access may users choose:
 
 ```sh
-docker pull ghcr.io/gil906/openreader_mobile:v1.3.1
+docker pull ghcr.io/gil906/openreader_mobile:v1.4.4
 docker compose -f compose.downloads.yaml up -d --pull never --no-build
 ```
 
@@ -426,7 +437,7 @@ The artifact scanner supports this one audited, SHA-256-pinned **linux/amd64**
 Docker-save archive; it does not blanket-allow tar files:
 
 ```sh
-python3 tools/check_public_release.py --artifact openreader_mobile-container-v1.3.1.tar.gz
+python3 tools/check_public_release.py --artifact openreader_mobile-container-v1.4.4.tar.gz
 ```
 
 It reads Docker/OCI metadata and layers without extraction, verifies the pinned
@@ -503,7 +514,7 @@ python3 tools/check_public_release.py --root .
 python3 tools/check_public_release.py --root . --history
 # Assets live outside git:
 python3 tools/check_public_release.py \
-  --artifact dist/OpenReader-Native-v1.3.1.apk \
+  --artifact dist/OpenReader-Native-v1.4.4.apk \
   --artifact dist/OpenReader-Native-source.zip \
   --artifact dist/kokoro-english-v1.zip
 ```

@@ -147,13 +147,138 @@ class ReaderPlayback extends ChangeNotifier {
   String get _resumeKey => usesSavedServer
       ? 'saved-server-resume:${offline!.key}'
       : '${isOffline ? 'offline-resume' : 'resume'}:${api.base.origin}:$documentId';
+  String get _canonicalDocProgressKey => 'doc-progress:$documentId';
+  String get _canonicalDocPageKey => 'doc-page:$documentId';
+
+  int? _resolveSavedOrdinal(
+    List<Json> targetPlan, {
+    required bool isPhoneChunked,
+  }) {
+    if (targetPlan.isEmpty) return null;
+    final exact = preferences.getInt(_progressKey);
+    final canonical = preferences.getInt(_canonicalDocProgressKey);
+    final legacyServer = preferences.getInt(
+      'progress:${offline?.origin ?? api.base.origin}:$documentId',
+    );
+    final savedServer = offline != null
+        ? preferences.getInt('saved-server-progress:${offline!.key}')
+        : null;
+    final phoneOffline = offline != null
+        ? preferences.getInt('offline-progress:${offline!.origin}:$documentId')
+        : null;
+    final savedPage = preferences.getInt(_canonicalDocPageKey);
+    int? chosen;
+    int? chosenPage;
+
+    void consider(int? ord, {required bool isSourceOrd}) {
+      if (ord == null) return;
+      Json? seg;
+      if (isPhoneChunked && isSourceOrd) {
+        seg = targetPlan
+            .where((row) => integer(row['sourceOrdinal'], -1) == ord)
+            .firstOrNull;
+      } else {
+        seg = targetPlan
+            .where((row) => integer(row['ordinal']) == ord)
+            .firstOrNull;
+      }
+      if (seg == null) return;
+      final mappedOrd = integer(seg['ordinal']);
+      final page = integer(object(seg['locator'])['page'], 1);
+      if (chosen == null ||
+          (savedPage != null &&
+              (page - savedPage).abs() < (chosenPage! - savedPage).abs()) ||
+          (savedPage == null && mappedOrd > chosen!)) {
+        chosen = mappedOrd;
+        chosenPage = page;
+      }
+    }
+
+    consider(canonical, isSourceOrd: true);
+    consider(exact, isSourceOrd: false);
+    if (!isPhoneChunked) {
+      consider(savedServer, isSourceOrd: true);
+      consider(legacyServer, isSourceOrd: true);
+      if (phoneOffline != null && offline != null) {
+        final chunks = buildOfflinePlan(offline!.payload);
+        final chunk = chunks
+            .where((r) => integer(r['ordinal']) == phoneOffline)
+            .firstOrNull;
+        final srcOrd = chunk != null ? integer(chunk['sourceOrdinal'], -1) : -1;
+        if (srcOrd >= 0) consider(srcOrd, isSourceOrd: true);
+      }
+    } else {
+      consider(savedServer, isSourceOrd: true);
+      consider(legacyServer, isSourceOrd: true);
+    }
+
+    if (savedPage != null && savedPage >= 1) {
+      if (chosen == null || chosenPage != savedPage) {
+        final pageSeg = targetPlan
+            .where((r) => integer(object(r['locator'])['page'], 1) >= savedPage)
+            .firstOrNull;
+        if (pageSeg != null) {
+          chosen = integer(pageSeg['ordinal']);
+        }
+      }
+    }
+    return chosen;
+  }
 
   Future<void> prepare() async {
     final epoch = ++_epoch;
     try {
       if (offline != null) {
         if (usesSavedServer) {
-          _serverRecording = await ServerNarration(offline!).load();
+          try {
+            _serverRecording = await ServerNarration(offline!).load();
+          } on SavedServerTimingException {
+            status = 'Repairing saved audio synchronization...';
+            notifyListeners();
+            try {
+              try {
+                await api.restore();
+              } catch (_) {}
+              await ServerNarration(offline!).repair(
+                api,
+                canceled: () => _closed || epoch != _epoch,
+                onProgress: (msg, _) {
+                  status = msg;
+                  notifyListeners();
+                },
+              );
+              _serverRecording = await ServerNarration(offline!).load();
+            } catch (_) {
+              final configured = preferences.getString('server');
+              final serverUrl = (configured != null && configured.isNotEmpty)
+                  ? configured
+                  : offline!.origin;
+              if (serverUrl.isNotEmpty) {
+                final repairApi = OpenReaderApi(
+                  OpenReaderApi.parseServer(serverUrl),
+                );
+                try {
+                  if (await repairApi.restore()) {
+                    await ServerNarration(offline!).repair(
+                      repairApi,
+                      canceled: () => _closed || epoch != _epoch,
+                      onProgress: (msg, _) {
+                        status = msg;
+                        notifyListeners();
+                      },
+                    );
+                    _serverRecording = await ServerNarration(offline!).load();
+                  }
+                } catch (_) {
+                } finally {
+                  repairApi.close();
+                }
+              }
+            }
+            if (_serverRecording == null) {
+              throw const SavedServerTimingException();
+            }
+          }
           if (_serverRecording == null) {
             throw const ReaderException(
               'Prepare server audio for this PDF first, or choose Phone / offline.',
@@ -161,7 +286,18 @@ class ReaderPlayback extends ChangeNotifier {
           }
           payload = _serverRecording!.payload;
           timeline = _serverRecording!.timeline;
-          currentOrdinal = preferences.getInt(_progressKey) ?? 0;
+          final initialOrd = integer(
+            object(payload!['initialPosition'])['segmentOrdinal'],
+          );
+          final resolvedLocal = _resolveSavedOrdinal(
+            plan,
+            isPhoneChunked: false,
+          );
+          currentOrdinal =
+              (resolvedLocal != null &&
+                  preferences.getInt(_canonicalDocProgressKey) != null)
+              ? resolvedLocal
+              : math.max(resolvedLocal ?? 0, initialOrd);
           if (!plan.any((row) => row['ordinal'] == currentOrdinal)) {
             currentOrdinal = 0;
           }
@@ -190,13 +326,20 @@ class ReaderPlayback extends ChangeNotifier {
         final original = integer(
           object(source['initialPosition'])['segmentOrdinal'],
         );
+        final mappedInitial = integer(
+          segments
+              .where((row) => row['sourceOrdinal'] == original)
+              .firstOrNull?['ordinal'],
+        );
+        final resolvedLocal = _resolveSavedOrdinal(
+          segments,
+          isPhoneChunked: true,
+        );
         currentOrdinal =
-            preferences.getInt(_progressKey) ??
-            integer(
-              segments
-                  .where((row) => row['sourceOrdinal'] == original)
-                  .firstOrNull?['ordinal'],
-            );
+            (resolvedLocal != null &&
+                preferences.getInt(_canonicalDocProgressKey) != null)
+            ? resolvedLocal
+            : math.max(resolvedLocal ?? 0, mappedInitial);
         if (!segments.any((row) => row['ordinal'] == currentOrdinal)) {
           currentOrdinal = 0;
         }
@@ -220,9 +363,18 @@ class ReaderPlayback extends ChangeNotifier {
           timeline = objects(
             object(object(payload!['playback'])['seekLayout'])['segments'],
           );
+          final serverInitial = integer(
+            object(payload!['initialPosition'])['segmentOrdinal'],
+          );
+          final resolvedLocal = _resolveSavedOrdinal(
+            plan,
+            isPhoneChunked: false,
+          );
           currentOrdinal =
-              preferences.getInt(_progressKey) ??
-              integer(object(payload!['initialPosition'])['segmentOrdinal']);
+              (resolvedLocal != null &&
+                  preferences.getInt(_canonicalDocProgressKey) != null)
+              ? resolvedLocal
+              : math.max(resolvedLocal ?? 0, serverInitial);
           if (!plan.any(
             (segment) => integer(segment['ordinal']) == currentOrdinal,
           )) {
@@ -257,6 +409,15 @@ class ReaderPlayback extends ChangeNotifier {
       wantedPlaying = false;
       status = 'Paused';
       await player.pause();
+      final current = timeline
+          .where((row) => integer(row['ordinal']) == currentOrdinal)
+          .firstOrNull;
+      unawaited(
+        _savePosition(
+          currentOrdinal,
+          math.max(0, currentMs - integer(current?['startMs'])),
+        ).catchError((_) {}),
+      );
       await _heartbeat();
       if (!_closed) notifyListeners();
     } else {
@@ -440,6 +601,7 @@ class ReaderPlayback extends ChangeNotifier {
       }
       preparing = false;
       status = 'Reading aloud';
+      _updatePosition();
       notifyListeners();
       _play();
     } catch (exception) {
@@ -461,15 +623,23 @@ class ReaderPlayback extends ChangeNotifier {
       final position =
           integer(row['startMs']) +
           (offset >= 0 && offset < integer(row['durationMs']) ? offset : 0);
-      await player.setFilePath(
+      final actualDuration = await player.setFilePath(
         _serverRecording!.audio.path,
         initialPosition: Duration(milliseconds: position),
       );
       if (_closed || epoch != _epoch) return;
+      if (actualDuration != null &&
+          (actualDuration.inMilliseconds - durationMs).abs() >
+              math.max(2000, plan.length * 2)) {
+        throw const ReaderException(
+          'Saved recording length does not match its passage timings. Repair saved server synchronization in Offline library before reading.',
+        );
+      }
       await player.setSpeed(speed);
       _localLoaded = true;
       preparing = false;
       status = _readingStatus;
+      _updatePosition();
       notifyListeners();
       _play();
       return;
@@ -518,6 +688,7 @@ class ReaderPlayback extends ChangeNotifier {
     _localLoaded = true;
     preparing = false;
     status = _readingStatus;
+    _updatePosition();
     notifyListeners();
     _play();
     unawaited(_fillOfflineQueue(epoch));
@@ -686,12 +857,49 @@ class ReaderPlayback extends ChangeNotifier {
       .then((_) {});
 
   Future<void> _savePosition(int ordinal, int offset) async {
+    final seg = plan.where((r) => integer(r['ordinal']) == ordinal).firstOrNull;
+    final canonicalOrdinal =
+        (isOffline &&
+            !usesSavedServer &&
+            seg != null &&
+            seg['sourceOrdinal'] is num)
+        ? integer(seg['sourceOrdinal'])
+        : ordinal;
+    final segPage = integer(object(seg?['locator'])['page'], 0);
     final results = await Future.wait([
       preferences.setInt(_progressKey, ordinal),
       preferences.setInt(_resumeKey, offset),
+      preferences.setInt(_canonicalDocProgressKey, canonicalOrdinal),
+      if (segPage > 0) preferences.setInt(_canonicalDocPageKey, segPage),
+      if (offline != null && (!isOffline || usesSavedServer))
+        preferences.setInt(
+          'saved-server-progress:${offline!.key}',
+          canonicalOrdinal,
+        ),
+      if (!isOffline || usesSavedServer)
+        preferences.setInt(
+          'progress:${offline?.origin ?? api.base.origin}:$documentId',
+          canonicalOrdinal,
+        ),
     ]);
     if (results.any((saved) => !saved)) {
       throw const ReaderException('Unable to save your reading position.');
+    }
+    if (!isOffline || usesSavedServer) {
+      final segKey = seg?['segmentKey'];
+      final total = plan.length;
+      unawaited(
+        api
+            .put('/api/user/state/progress', {
+              'documentId': documentId,
+              if (segKey is String && segKey.isNotEmpty) 'segmentKey': segKey,
+              'segmentOrdinal': canonicalOrdinal,
+              if (total > 0)
+                'progress': (canonicalOrdinal / total).clamp(0.0, 1.0),
+              'clientUpdatedAtMs': DateTime.now().millisecondsSinceEpoch,
+            })
+            .catchError((_) => <String, dynamic>{}),
+      );
     }
   }
 
@@ -773,10 +981,24 @@ class ReaderPlayback extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> flushProgress() async {
+    if (!connected) return;
+    final current = timeline
+        .where((row) => integer(row['ordinal']) == currentOrdinal)
+        .firstOrNull;
+    try {
+      await _savePosition(
+        currentOrdinal,
+        math.max(0, currentMs - integer(current?['startMs'])),
+      );
+    } catch (_) {}
+  }
+
   Future<void> close() async {
     _closed = true;
     _epoch++;
     _timer?.cancel();
+    await flushProgress();
     await player.stop();
     await _offlineEngine?.close();
     if (_queueFill != null) await _queueFill;

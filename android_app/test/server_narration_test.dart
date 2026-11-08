@@ -10,6 +10,156 @@ import 'package:openreader_native/offline_store.dart';
 import 'package:openreader_native/server_narration.dart';
 
 void main() {
+  test('expired export timing session is recovered, never replaced by guessed durations', () async {
+    final root = await Directory.systemTemp.createTemp('expired-timing-');
+    addTearDown(() => root.delete(recursive: true));
+    final payload = _payload();
+    final doc = await OfflineStore(root).save(
+      origin: 'https://reader.example.com',
+      account: 'owner',
+      document: {'id': 'demo', 'name': 'Demo.pdf'},
+      payload: payload,
+      bytes: Uint8List.fromList(utf8.encode('%PDF-1.7\nsynthetic')),
+    );
+    final paths = <String>[];
+    final api = OpenReaderApi(
+      Uri.parse(doc.origin),
+      client: MockClient((request) async {
+        paths.add(request.url.path);
+        if (request.url.path == '/api/tts/export/resolve') {
+          return _json(_snapshot());
+        }
+        if (request.url.path == '/api/tts/stream/export-session/timeline') {
+          return http.Response('Expired', 404);
+        }
+        if (request.url.path == '/api/tts/stream/sessions') {
+          return _json({
+            'sessionId': 'restored',
+            'sessionInstanceId': 'instance',
+          });
+        }
+        if (request.url.path.endsWith('/cursor')) return _json({});
+        if (request.url.path.endsWith('/timeline')) {
+          return _json({'segments': _exactRows()});
+        }
+        return http.Response.bytes(
+          [73, 68, 51, 4, 0, 0],
+          200,
+          headers: {'content-type': 'audio/mpeg'},
+        );
+      }),
+    );
+    addTearDown(api.close);
+    final saved = ServerNarration(doc);
+    expect(
+      await saved.prepare(
+        api,
+        payload,
+        canceled: () => false,
+        onProgress: (_, _) {},
+      ),
+      isTrue,
+    );
+    expect(paths, contains('/api/tts/stream/sessions'));
+    expect(paths, contains('/api/tts/stream/restored/cursor'));
+    final recording = (await saved.load())!;
+    expect(recording.timeline.last['startMs'], 10000);
+    expect(recording.timeline.last['endMs'], 30000);
+    final selected = object(
+      jsonDecode(
+        await File('${saved.directory.path}/selected.json').readAsString(),
+      ),
+    );
+    final manifestFile = File(
+      '${saved.directory.path}/${selected['profile']}/recording.json',
+    );
+    final manifest = object(jsonDecode(await manifestFile.readAsString()));
+    for (final row in objects(manifest['timeline'])) {
+      row['durationMs'] = 800;
+      row.remove('durationSource');
+    }
+    await manifestFile.writeAsString(jsonEncode(manifest));
+    await expectLater(saved.load(), throwsA(isA<SavedServerTimingException>()));
+    final audioBefore = await recording.audio.readAsBytes();
+    paths.clear();
+    expect(
+      await saved.repair(api, canceled: () => false, onProgress: (_, _) {}),
+      isTrue,
+    );
+    expect(await recording.audio.readAsBytes(), audioBefore);
+    expect(paths.any((path) => path.contains('export')), isFalse);
+    expect((await saved.load())!.timeline.last['startMs'], 10000);
+  });
+  test(
+    'timing failure cannot publish a guessed or success-shaped recording',
+    () async {
+      for (final status in [500, 401]) {
+        final root = await Directory.systemTemp.createTemp('failed-timing-');
+        addTearDown(() => root.delete(recursive: true));
+        final doc = await OfflineStore(root).save(
+          origin: 'https://reader.example.com',
+          account: 'owner',
+          document: {'id': 'demo', 'name': 'Demo.pdf'},
+          payload: _payload(),
+          bytes: Uint8List.fromList(utf8.encode('%PDF-1.7\nsynthetic')),
+        );
+        var downloaded = false;
+        final api = OpenReaderApi(
+          Uri.parse(doc.origin),
+          client: MockClient((request) async {
+            if (request.url.path == '/api/tts/export/resolve') {
+              return _json(_snapshot());
+            }
+            if (request.url.path.endsWith('/timeline')) {
+              return http.Response('Unavailable', status);
+            }
+            downloaded = true;
+            throw StateError('Must not download without verified timing');
+          }),
+        );
+        addTearDown(api.close);
+        final saved = ServerNarration(doc);
+        await expectLater(
+          saved.prepare(
+            api,
+            _payload(),
+            canceled: () => false,
+            onProgress: (_, _) {},
+          ),
+          throwsA(isA<ReaderException>()),
+        );
+        expect(await saved.load(), isNull);
+        expect(downloaded, isFalse);
+      }
+    },
+  );
+  test('long-book passage boundaries require exact durations, not just approximate word labels', () {
+    final payload = {
+      'plan': {
+        'segments': [
+          for (var i = 0; i < 500; i++)
+            {'ordinal': i, 'text': 'A synthetic passage'},
+        ],
+      },
+    };
+    final guessed = <Json>[
+      for (var i = 0; i < 500; i++)
+        {
+          'ordinal': i,
+          'durationMs': 1080,
+          'generated': true,
+          'alignment': {'estimated': true},
+        },
+    ];
+    expect(verifiedServerTimeline(payload, guessed), isFalse);
+    for (final row in guessed) {
+      row['durationMs'] = 10000;
+      row['durationSource'] = 'exact';
+    }
+    expect(verifiedServerTimeline(payload, guessed), isTrue);
+    guessed.removeLast();
+    expect(verifiedServerTimeline(payload, guessed), isFalse);
+  });
   test('hiding after server admission cancels only local monitoring, not the server job', () async {
     final root = await Directory.systemTemp.createTemp('server-hide-');
     addTearDown(() => root.delete(recursive: true));
@@ -85,13 +235,19 @@ void main() {
                 'ordinal': 0,
                 'durationMs': 1000,
                 'generated': true,
+                'durationSource': 'exact',
                 'alignment': {
                   'words': [
                     {'text': 'First', 'startSec': 0, 'endSec': 1},
                   ],
                 },
               },
-              {'ordinal': 1, 'durationMs': 2000, 'generated': true},
+              {
+                'ordinal': 1,
+                'durationMs': 2000,
+                'generated': true,
+                'durationSource': 'exact',
+              },
             ],
           });
         }
@@ -230,6 +386,20 @@ void main() {
 }
 
 http.Response _json(Json value) => http.Response(jsonEncode(value), 200);
+List<Json> _exactRows() => [
+  {
+    'ordinal': 0,
+    'durationMs': 10000,
+    'durationSource': 'exact',
+    'generated': true,
+  },
+  {
+    'ordinal': 1,
+    'durationMs': 20000,
+    'durationSource': 'exact',
+    'generated': true,
+  },
+];
 Json _snapshot({int skipped = 0}) => {
   'sessionId': 'export-session',
   'generation': {'state': 'complete'},

@@ -99,10 +99,10 @@ without logging them, and review final assets rather than an older candidate.
 The Docker-save artifact checker accepts only:
 
 ```text
-openreader_mobile-container-v1.3.1.tar.gz
-SHA-256: 6e0d1579b9a7b06e5de9fc3e56995ea0adf402cafe2712aa9f3f6e8bb3f5d910
+openreader_mobile-container-v1.4.4.tar.gz
+SHA-256: c4cab01b285cfa9291eb60b639bfe81fe7973eecb6ab2e47ce3372353c8b7f8f
 Platform: linux/amd64
-Tag: ghcr.io/gil906/openreader_mobile:v1.3.1
+Tag: ghcr.io/gil906/openreader_mobile:v1.4.4
 ```
 
 This exact archive was built from the curated installer dist, HTTP/range tested,

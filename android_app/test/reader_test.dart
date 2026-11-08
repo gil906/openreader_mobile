@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +10,7 @@ import 'package:http/testing.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:openreader_native/alignment.dart';
 import 'package:openreader_native/api.dart';
+import 'package:openreader_native/offline_store.dart';
 import 'package:openreader_native/passages.dart';
 import 'package:openreader_native/playback.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -371,6 +374,103 @@ void main() {
       api.close();
     },
   );
+
+  test('unified reading progress preserves page 69 across server, saved-server, and reopen', () async {
+    SharedPreferences.setMockInitialValues({
+      'doc-progress:book': 2,
+      'doc-page:book': 69,
+    });
+    final preferences = await SharedPreferences.getInstance();
+    final root = await Directory.systemTemp.createTemp('resume-page69-');
+    addTearDown(() => root.delete(recursive: true));
+    final store = OfflineStore(root);
+    final payload = <String, dynamic>{
+      'parsedDocument': {'pages': []},
+      'initialPosition': {'segmentOrdinal': 1},
+      'plan': {
+        'planId': 'plan',
+        'planObjectKey': 'canonical-plan',
+        'planSignature': 'sig',
+        'segments': [
+          {
+            'ordinal': 0,
+            'text': 'Intro page 1',
+            'locator': {'page': 1},
+          },
+          {
+            'ordinal': 1,
+            'text': 'Stale page 30',
+            'locator': {'page': 30},
+          },
+          {
+            'ordinal': 2,
+            'text': 'Current page 69',
+            'locator': {'page': 69},
+          },
+        ],
+      },
+      'playback': {
+        'request': {
+          'documentId': 'book',
+          'settings': {'voice': 'am_michael'},
+        },
+        'seekLayout': {
+          'segments': [
+            {'ordinal': 0, 'durationMs': 1000, 'generated': true},
+            {'ordinal': 1, 'durationMs': 1000, 'generated': true},
+            {'ordinal': 2, 'durationMs': 1000, 'generated': true},
+          ],
+        },
+      },
+    };
+    final doc = await store.save(
+      origin: 'http://reader.local:3003',
+      account: 'owner',
+      document: {'id': 'book', 'name': 'Study.pdf'},
+      payload: payload,
+      bytes: Uint8List.fromList(utf8.encode('%PDF-1.7\nsynthetic')),
+    );
+    final api = OpenReaderApi(
+      Uri.parse('http://reader.local:3003'),
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/reader-bootstrap')) {
+          return http.Response(
+            jsonEncode({'status': 'ready', 'payload': payload}),
+            200,
+          );
+        }
+        if (request.url.path == '/api/user/state/progress') {
+          return http.Response(jsonEncode({'applied': true}), 200);
+        }
+        return http.Response('{}', 200);
+      }),
+    );
+    final serverReader = ReaderPlayback(
+      api,
+      'book',
+      preferences,
+      audioPlayer: _FakeAudio(),
+    );
+    await serverReader.prepare();
+    expect(serverReader.currentOrdinal, 2);
+    await serverReader.close();
+
+    final phoneReader = ReaderPlayback(
+      api,
+      'book',
+      preferences,
+      offline: doc,
+      savedServerAudio: false,
+      audioPlayer: _FakeAudio(),
+    );
+    await phoneReader.prepare();
+    final mappedSeg = phoneReader.plan
+        .where((r) => r['ordinal'] == phoneReader.currentOrdinal)
+        .first;
+    expect(object(mappedSeg['locator'])['page'], 69);
+    await phoneReader.close();
+    api.close();
+  });
 }
 
 class _FakeAudio extends Fake implements AudioPlayer {
@@ -378,6 +478,8 @@ class _FakeAudio extends Fake implements AudioPlayer {
   final loadedOrdinals = <int>[];
   final seeks = <Duration?>[];
   Duration _position = Duration.zero;
+  @override
+  Stream<int?> get currentIndexStream => const Stream.empty();
   @override
   Stream<Duration> get positionStream => _positions.stream;
   @override

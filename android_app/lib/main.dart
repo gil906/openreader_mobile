@@ -238,9 +238,8 @@ class _ConnectPageState extends State<ConnectPage> {
                       width: 68,
                       height: 68,
                       decoration: BoxDecoration(
-                        color: Theme.of(
-                          context,
-                        ).colorScheme.primary.withValues(alpha: 0.12),
+                        color: Theme.of(context).colorScheme.primary
+                            .withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(20),
                       ),
                       child: Icon(
@@ -574,9 +573,9 @@ class _LibraryPageState extends State<LibraryPage> {
                                       child: Icon(
                                         Icons.menu_book_rounded,
                                         size: 26,
-                                        color: Theme.of(
-                                          context,
-                                        ).colorScheme.primary,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .primary,
                                       ),
                                     ),
                                     const SizedBox(width: 16),
@@ -603,9 +602,9 @@ class _LibraryPageState extends State<LibraryPage> {
                                             'Read & listen',
                                             style: TextStyle(
                                               fontSize: 12.5,
-                                              color: Theme.of(
-                                                context,
-                                              ).colorScheme.primary,
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .primary,
                                               fontWeight: FontWeight.w500,
                                             ),
                                           ),
@@ -615,9 +614,9 @@ class _LibraryPageState extends State<LibraryPage> {
                                     Icon(
                                       Icons.arrow_forward_ios_rounded,
                                       size: 16,
-                                      color: Theme.of(
-                                        context,
-                                      ).colorScheme.onSurfaceVariant,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
                                     ),
                                   ],
                                 ),

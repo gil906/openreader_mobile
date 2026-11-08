@@ -9,6 +9,29 @@ import 'api.dart';
 import 'offline_engine.dart';
 import 'offline_store.dart';
 
+class SavedServerTimingException extends ReaderException {
+  const SavedServerTimingException()
+    : super(
+        'Saved server audio has unverified passage timings. In Offline library, choose Repair saved server synchronization. Your audio is kept.',
+      );
+}
+
+bool verifiedServerTimeline(Json payload, List<Json> timeline) {
+  final segments = objects(object(payload['plan'])['segments']);
+  if (segments.isEmpty || segments.length != timeline.length) return false;
+  for (var i = 0; i < segments.length; i++) {
+    final row = timeline[i];
+    if (row['ordinal'] != segments[i]['ordinal'] ||
+        row['generated'] != true ||
+        row['durationSource'] != 'exact' ||
+        row['durationMs'] is! num ||
+        integer(row['durationMs']) <= 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
 class ServerRecording {
   const ServerRecording(this.audio, this.payload, this.timeline, this.voice);
   final File audio;
@@ -55,10 +78,14 @@ class ServerNarration {
         'Saved server audio is incomplete. Prepare it again.',
       );
     }
+    final payload = object(manifest['payload']);
+    if (!verifiedServerTimeline(payload, timeline)) {
+      throw const SavedServerTimingException();
+    }
     return ServerRecording(
       audio,
-      object(manifest['payload']),
-      timeline,
+      payload,
+      mergeTimeline([], timeline),
       '${manifest['voice']}',
     );
   }
@@ -96,14 +123,18 @@ class ServerNarration {
         .create(recursive: true);
     final audio = File(p.join(root.path, 'recording.mp3'));
     final manifestFile = File(p.join(root.path, 'recording.json'));
+    var reuseAudio = false;
     if (await manifestFile.exists() && await audio.exists()) {
       final manifest = object(jsonDecode(await manifestFile.readAsString()));
       if (await audio.length() == integer(manifest['bytes'])) {
-        await _write(File(p.join(directory.path, 'selected.json')), {
-          'profile': profile,
-        });
-        onProgress('Server audio already saved / ready offline', 1);
-        return true;
+        reuseAudio = true;
+        if (verifiedServerTimeline(payload, objects(manifest['timeline']))) {
+          await _write(File(p.join(directory.path, 'selected.json')), {
+            'profile': profile,
+          });
+          onProgress('Server audio already saved / ready offline', 1);
+          return true;
+        }
       }
     }
     final body = <String, dynamic>{
@@ -181,52 +212,33 @@ class ServerNarration {
       await Future<void>.delayed(pollInterval);
     }
     if (canceled()) return false;
-    final rows = <Json>[];
     final sessionId = snapshot['sessionId'];
     if (sessionId is! String) {
       throw const ReaderException('Server omitted narration timing session.');
     }
-    for (var start = 0; start < segments.length; start += 64) {
-      if (canceled()) return false;
-      onProgress(
-        'Saving PDF word timings: $start/${segments.length}',
-        start / segments.length,
-      );
-      final data = await api.get(
-        '/api/tts/stream/${Uri.encodeComponent(sessionId)}/timeline?minOrdinal=$start&limit=64&rows=window',
-      );
-      rows.addAll(objects(data['segments']));
-    }
-    final byOrdinal = {for (final row in rows) integer(row['ordinal']): row};
-    final timing = <Json>[];
-    for (final segment in segments) {
-      final row = byOrdinal[integer(segment['ordinal'])];
-      final duration = integer(row?['durationMs']);
-      if (row == null || row['generated'] != true || duration <= 0) {
-        throw const ReaderException(
-          'Server timing data is incomplete. Resume preparation before downloading.',
-        );
-      }
-      timing.add({
-        ...row,
-        'locator': segment['locator'],
-        'alignment': objects(object(row['alignment'])['words']).isNotEmpty
-            ? row['alignment']
-            : approximateOfflineAlignment('${segment['text']}', duration),
-      });
-    }
-    final downloaded = await api.downloadAudio(
-      object(snapshot['download'])['url'] as String,
-      audio,
+    final timing = await _readTimings(
+      api,
+      payload,
+      sessionId,
       canceled: canceled,
-      onProgress: (received, total) => onProgress(
-        'Saving server audio: ${(received / 1048576).toStringAsFixed(1)} MB',
-        total != null && total > 0 ? received / total : null,
-      ),
+      onProgress: onProgress,
     );
+    if (timing == null || canceled()) return false;
+    final downloaded =
+        reuseAudio ||
+        await api.downloadAudio(
+          object(snapshot['download'])['url'] as String,
+          audio,
+          canceled: canceled,
+          onProgress: (received, total) => onProgress(
+            'Saving server audio: ${(received / 1048576).toStringAsFixed(1)} MB',
+            total != null && total > 0 ? received / total : null,
+          ),
+        );
     if (!downloaded || canceled()) return false;
     await _write(manifestFile, {
       'version': 1,
+      'timingVersion': 2,
       'payload': payload,
       'timeline': mergeTimeline([], timing),
       'voice': object(request['settings'])['voice'] ?? 'Server voice',
@@ -237,6 +249,143 @@ class ServerNarration {
     });
     onProgress('Server audio saved / ready for offline playback', 1);
     return true;
+  }
+
+  Future<bool> repair(
+    OpenReaderApi api, {
+    required bool Function() canceled,
+    required void Function(String message, double? progress) onProgress,
+  }) async {
+    final selected = object(
+      jsonDecode(
+        await File(p.join(directory.path, 'selected.json')).readAsString(),
+      ),
+    );
+    final profile = selected['profile'];
+    if (profile is! String || !RegExp(r'^[a-f0-9]{64}$').hasMatch(profile)) {
+      throw const ReaderException('Saved server recording profile is missing.');
+    }
+    final root = Directory(p.join(directory.path, profile));
+    final target = File(p.join(root.path, 'recording.json'));
+    final manifest = object(jsonDecode(await target.readAsString()));
+    final payload = object(manifest['payload']);
+    final audio = File(p.join(root.path, 'recording.mp3'));
+    if (!await audio.exists() ||
+        await audio.length() != integer(manifest['bytes'])) {
+      throw const ReaderException(
+        'The saved audio file is incomplete. Resume server preparation instead.',
+      );
+    }
+    final original = document.importedOnPhone
+        ? object(document.metadata['narrationServerDocument'])['origin']
+        : document.origin;
+    if (api.base.origin != original) {
+      throw const ReaderException(
+        'Connect to the original server to repair this saved recording.',
+      );
+    }
+    final timing = await _readTimings(
+      api,
+      payload,
+      null,
+      canceled: canceled,
+      onProgress: onProgress,
+    );
+    if (timing == null || canceled()) return false;
+    await _write(target, {...manifest, 'timingVersion': 2, 'timeline': timing});
+    onProgress('Synchronization repaired / saved audio kept', 1);
+    return true;
+  }
+
+  static Future<List<Json>?> _readTimings(
+    OpenReaderApi api,
+    Json payload,
+    String? sessionId, {
+    required bool Function() canceled,
+    required void Function(String message, double? progress) onProgress,
+  }) async {
+    final plan = object(payload['plan']);
+    final segments = objects(plan['segments']);
+    final rows = <Json>[];
+    Json? ownedSession;
+    Future<void> reopen() async {
+      onProgress('Restoring exact timings from the server cache...', null);
+      ownedSession = await api.post('/api/tts/stream/sessions', {
+        ...object(object(payload['playback'])['request']),
+        'planId': plan['planId'],
+        'planObjectKey': plan['planObjectKey'],
+        'planSignature': plan['planSignature'],
+        'startIntent': {'selectedOrdinal': 0},
+        'generationExtent': 'window',
+      });
+      if (ownedSession!['sessionId'] is! String ||
+          ownedSession!['sessionInstanceId'] is! String) {
+        throw const ReaderException(
+          'Server did not restore the timing session.',
+        );
+      }
+      sessionId = ownedSession!['sessionId'] as String;
+    }
+
+    try {
+      if (canceled()) return null;
+      if (sessionId == null) await reopen();
+      for (var start = 0; start < segments.length; start += 256) {
+        if (canceled()) return null;
+        onProgress(
+          'Saving exact passage timings: $start/${segments.length}',
+          start / segments.length,
+        );
+        final ordinal = integer(segments[start]['ordinal']);
+        Future<Json> read() => api.get(
+          '/api/tts/stream/${Uri.encodeComponent(sessionId!)}/timeline?minOrdinal=$ordinal&limit=256&rows=window',
+        );
+        Json data;
+        try {
+          data = await read();
+        } on ReaderException catch (error) {
+          if (error.statusCode != 404 || ownedSession != null) rethrow;
+          await reopen();
+          data = await read();
+        }
+        rows.addAll(objects(data['segments']));
+      }
+      final byOrdinal = {for (final row in rows) integer(row['ordinal']): row};
+      final timing = <Json>[];
+      for (final segment in segments) {
+        final row = byOrdinal[integer(segment['ordinal'])];
+        if (row == null ||
+            row['generated'] != true ||
+            row['durationSource'] != 'exact' ||
+            integer(row['durationMs']) <= 0) {
+          throw const ReaderException(
+            'Exact audio durations are unavailable for some passages. No guessed timings were saved. Resume after server generation completes.',
+          );
+        }
+        timing.add({
+          ...row,
+          'locator': segment['locator'],
+          'alignment': objects(object(row['alignment'])['words']).isNotEmpty
+              ? row['alignment']
+              : approximateOfflineAlignment(
+                  '${segment['text']}',
+                  integer(row['durationMs']),
+                ),
+        });
+      }
+      return mergeTimeline([], timing);
+    } finally {
+      if (ownedSession != null) {
+        await api.post(
+          '/api/tts/stream/${Uri.encodeComponent(ownedSession!['sessionId'] as String)}/cursor',
+          {
+            'ordinal': 0,
+            'playbackActive': false,
+            'sessionInstanceId': ownedSession!['sessionInstanceId'],
+          },
+        );
+      }
+    }
   }
 
   static Future<void> _write(File target, Json data) async {
